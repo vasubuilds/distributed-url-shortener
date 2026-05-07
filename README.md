@@ -1,75 +1,143 @@
 # Scalable URL Shortener
 
-A production-grade REST API for URL shortening with horizontal scaling support, Redis caching, rate limiting, and observability baked in.
+> Production-grade URL shortener with Redis caching, distributed rate limiting, observability, and horizontal scaling support.
+
+A high-performance REST API for shortening URLs with scalable architecture, cache-optimized redirects, analytics tracking, and infrastructure-level reliability.
+
+---
 
 ## Architecture & Design Decisions
 
-```
-Client → Nginx (load balancer) → API Nodes (N replicas)
-                                      ↓          ↓
-                                   Redis       PostgreSQL
-                              (cache + rate  (persistent
-                               limiting)       store)
+```text
+Client
+   ↓
+Nginx (Load Balancer)
+   ↓
+API Nodes (N Replicas)
+   ↓
+ ┌───────────────┬───────────────┐
+ ↓                               ↓
+Redis                        PostgreSQL
+(Cache + Rate Limiting)     (Persistent Store)
 ```
 
-### Key Decisions
-| Concern | Choice | Why |
-|---|---|---|
-| Short code generation | nanoid (Base58, 7 chars) | 57^7 = ~1.6B combinations, avoids ambiguous chars |
-| Caching | Redis cache-aside, 1h TTL | Sub-millisecond redirects without hitting DB |
-| Rate limiting | Redis-backed sliding window | Shared state across all API replicas |
-| DB pool | pg Pool (max 20) | Prevents connection exhaustion under load |
-| Analytics | Redis sorted set + async | Non-blocking hit counting |
-| Auth | JWT (stateless) | Scales horizontally with no session store |
+---
 
-### Horizontal Scaling
+## Key Design Decisions
+
+| Concern               | Choice                           | Why                                                 |
+| --------------------- | -------------------------------- | --------------------------------------------------- |
+| Short code generation | nanoid (Base58, 7 chars)         | Avoids ambiguous characters with ~1.6B combinations |
+| Caching               | Redis cache-aside, 1h TTL        | Sub-millisecond redirects without DB hits           |
+| Rate limiting         | Redis-backed sliding window      | Shared state across all replicas                    |
+| DB Pool               | pg Pool (max 20)                 | Prevents connection exhaustion                      |
+| Analytics             | Redis sorted set + async updates | Non-blocking hit counting                           |
+| Authentication        | JWT (stateless)                  | Horizontally scalable authentication                |
+
+---
+
+## Horizontal Scaling
+
 ```bash
 docker compose up --scale api=3
 ```
-Nginx round-robins requests. Rate limiting and caching are centralized in Redis so all replicas share the same state — no sticky sessions required.
+
+Nginx round-robins requests across API replicas.
+
+Redis centralizes:
+
+* caching
+* rate limiting
+* analytics counters
+
+This allows all API instances to share state without sticky sessions.
+
+---
 
 ## Quick Start
 
 ```bash
 cp .env.example .env
 docker compose up -d
-node migrations/migrate.js   # run once to init schema
+node migrations/migrate.js
 ```
+
+---
 
 ## API Reference
 
 ### Auth
-```
-POST /api/auth/register   { email, password }
-POST /api/auth/login      { email, password }  → { token }
+
+```http
+POST /api/auth/register
+POST /api/auth/login
 ```
 
-### URLs (requires Bearer token)
-```
-POST   /api/urls/shorten       { url, customCode?, expiresAt? }
-GET    /api/urls               list your URLs
-GET    /api/urls/:code/stats   analytics for one URL
-DELETE /api/urls/:code         deactivate
+---
 
-GET /:shortCode                redirect (the hot path — cached in Redis)
+### URLs (Bearer token required)
+
+```http
+POST   /api/urls/shorten
+GET    /api/urls
+GET    /api/urls/:code/stats
+DELETE /api/urls/:code
+
+GET    /:shortCode
 ```
 
-### Observability
+---
+
+## Observability
+
+```http
+GET /health
+GET /metrics
 ```
-GET /health    liveness probe
-GET /metrics   Prometheus metrics (cpu, mem, request latency, cache hits/misses)
-```
+
+Prometheus metrics include:
+
+* CPU usage
+* memory usage
+* request latency
+* Redis cache hits/misses
+
+---
 
 ## Testing Load
+
 ```bash
-# Install k6 and run a simple load test
-k6 run --vus 100 --duration 30s - <<'EOF'
-import http from 'k6/http';
-export default function () { http.get('http://localhost:3000/YOUR_CODE'); }
-EOF
+k6 run --vus 100 --duration 30s script.js
 ```
 
+Example load test:
+
+```js
+import http from 'k6/http';
+
+export default function () {
+  http.get('http://localhost:3000/YOUR_CODE');
+}
+```
+
+---
+
 ## Performance Notes
-- Redirect P99 < 5ms when code is in Redis cache
-- Cache miss adds ~10–20ms (DB query + cache repopulation)
-- DB index `idx_urls_short_code_active` is a partial index covering only active URLs — keeps the index small and fast
+
+* Redirect P99 latency < 5ms on Redis cache hits
+* Cache miss adds ~10–20ms (DB lookup + cache repopulation)
+* Partial index `idx_urls_short_code_active` keeps redirect queries fast
+* Redis-backed rate limiting works consistently across replicas
+
+---
+
+## Tech Stack
+
+* Node.js
+* Express.js
+* Redis
+* PostgreSQL
+* Nginx
+* Docker
+* Prometheus
+* Winston Logger
